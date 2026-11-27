@@ -2,6 +2,7 @@ import 'package:adb_player/page/feature/feature_provider.dart';
 import 'package:adb_player/page/feature/feature_state.dart';
 import 'package:adb_player/page/feature/feature_data.dart';
 import 'package:adb_player/page/feature/feature_constants.dart';
+import 'package:adb_player/page/mirror/mirror_provider.dart';
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -382,8 +383,8 @@ class _FeaturePageState extends ConsumerState<FeaturePage> {
         featureNotifier.inputText(context);
         break;
       case FeatureConstants.screenMirroring:
-        debugPrint('处理投屏操作');
-        featureNotifier.startScreenMirroring();
+        debugPrint('处理投屏操作 → 右侧内嵌栏');
+        ref.read(mirrorProvider.notifier).openAndStart();
         break;
       
       // 应用相关

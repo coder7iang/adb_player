@@ -13,6 +13,9 @@ class ScrcpyService {
   ScrcpyService._();
   String scrcpyPath = "";
 
+  /// 内嵌 / 下载统一钉死的 scrcpy 版本（client 与 server 必须一致）
+  static const String pinnedVersion = '3.3.4';
+
   /// 执行系统命令
   Future<dynamic> _exec(
     String executable,
@@ -401,25 +404,45 @@ class ScrcpyService {
     }
   }
 
-  /// 启动投屏
+  /// 查找与 scrcpy 可执行文件同包的 server jar
+  Future<String?> findServerJar() async {
+    await checkScrcpy();
+    if (scrcpyPath.isEmpty) return null;
+    final dir = File(scrcpyPath).parent;
+    final candidates = <String>[
+      '${dir.path}${Platform.pathSeparator}scrcpy-server',
+      '${dir.path}${Platform.pathSeparator}scrcpy-server.jar',
+    ];
+    for (final p in candidates) {
+      if (await File(p).exists()) return p;
+    }
+    try {
+      await for (final entity in dir.list(recursive: true)) {
+        if (entity is! File) continue;
+        final name = entity.path.split(Platform.pathSeparator).last;
+        if (name == 'scrcpy-server' || name == 'scrcpy-server.jar') {
+          return entity.path;
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  /// 启动投屏（独立窗口，不阻塞；供外开备用）
   Future<bool> startMirroring() async {
     try {
-      // 确保 scrcpy 可用
       await checkScrcpy();
       if (scrcpyPath.isEmpty) {
         debugPrint('scrcpy 不可用');
         return false;
       }
 
-      // 多设备时必须用 -s 指定，否则 scrcpy 会报
-      // "Multiple ADB devices ... Select a device via -s"
       final deviceId = AdbService.instance.currentDeviceId;
       if (deviceId.isEmpty) {
         SmartDialogUtils.showError('未选中设备，无法投屏');
         return false;
       }
 
-      // 强制 scrcpy 使用本应用的 adb；仅在已手动断开无线后才禁用 mDNS 自动重连
       final env = <String, String>{
         ...Platform.environment,
       };
@@ -431,12 +454,14 @@ class ScrcpyService {
         env['ADB'] = adbPath;
       }
 
-      var result = await _exec(
+      // 不要 await 退出码：scrcpy 会一直跑到用户关闭窗口
+      await Process.start(
         scrcpyPath,
         ['-s', deviceId],
         environment: env,
+        mode: ProcessStartMode.normal,
       );
-      return result != null && result.exitCode == 0;
+      return true;
     } catch (e) {
       debugPrint('启动投屏失败: $e');
       return false;
@@ -481,13 +506,13 @@ class ScrcpyService {
         final arch =
             Platform.environment['PROCESSOR_ARCHITECTURE']?.toLowerCase() ?? '';
         final is64Bit = arch.contains('64') || arch == 'arm64';
+        // 与 mac 统一为 v3.3.4，避免内嵌协议 / server 版本分叉
         url = is64Bit
-            ? "https://coder7iang-1320222289.cos.ap-guangzhou.myqcloud.com/scrcpy/scrcpy-win64-v4.0.zip"
-            : "https://coder7iang-1320222289.cos.ap-guangzhou.myqcloud.com/scrcpy/scrcpy-win32-v4.0.zip";
+            ? "https://coder7iang-1320222289.cos.ap-guangzhou.myqcloud.com/scrcpy/scrcpy-win64-v$pinnedVersion.zip"
+            : "https://coder7iang-1320222289.cos.ap-guangzhou.myqcloud.com/scrcpy/scrcpy-win32-v$pinnedVersion.zip";
       } else {
-        url = "https://coder7iang.oss-cn-beijing.aliyuncs.com/scrcpy-linux-x86_64-v3.3.2.tar.gz";
-        // url =
-        //     "https://github.com/Genymobile/scrcpy/releases/download/v3.3.2/scrcpy-linux-x86_64-v3.3.2.tar.gz";
+        url =
+            "https://coder7iang-1320222289.cos.ap-guangzhou.myqcloud.com/scrcpy/scrcpy-linux-x86_64-v$pinnedVersion.tar.gz";
       }
 
       var filePath = downloadPath +

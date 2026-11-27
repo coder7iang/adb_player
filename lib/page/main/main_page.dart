@@ -8,8 +8,11 @@ import 'package:adb_player/page/feature/feature_page.dart';
 import 'package:adb_player/page/flie/file_manager_page.dart';
 import 'package:adb_player/page/main/main_provider.dart';
 import 'package:adb_player/page/main/main_state.dart';
+import 'package:adb_player/page/mirror/mirror_panel.dart';
+import 'package:adb_player/page/mirror/mirror_provider.dart';
 import 'package:adb_player/page/play/play_page.dart';
 import 'package:adb_player/page/setting/setting_page.dart';
+import 'package:adb_player/services/mirror_session.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -23,7 +26,7 @@ class MainPage extends ConsumerStatefulWidget {
   ConsumerState<MainPage> createState() => _MainPageState();
 }
 
-class _MainPageState extends ConsumerState<MainPage> {
+class _MainPageState extends ConsumerState<MainPage> with WindowListener {
   /// 隐蔽入口：↑↑↓↓←←→→
   static const _joyKonami = <LogicalKeyboardKey>[
     LogicalKeyboardKey.arrowUp,
@@ -42,6 +45,7 @@ class _MainPageState extends ConsumerState<MainPage> {
   @override
   void initState() {
     super.initState();
+    windowManager.addListener(this);
     HardwareKeyboard.instance.addHandler(_onJoyKonamiKey);
     // 初始化主页面
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -51,8 +55,21 @@ class _MainPageState extends ConsumerState<MainPage> {
 
   @override
   void dispose() {
+    windowManager.removeListener(this);
     HardwareKeyboard.instance.removeHandler(_onJoyKonamiKey);
+    // 退出时关掉内嵌 scrcpy，避免残留悬浮窗
+    MirrorSession.instance.stop();
     super.dispose();
+  }
+
+  @override
+  void onWindowMove() {
+    ref.read(mirrorProvider.notifier).notifyLayoutChanged();
+  }
+
+  @override
+  void onWindowResize() {
+    onWindowMove();
   }
 
   bool _onJoyKonamiKey(KeyEvent event) {
@@ -102,49 +119,90 @@ class _MainPageState extends ConsumerState<MainPage> {
           children: [
             _buildTitleBar(mainState),
             Expanded(
-              child: Row(
-                children: <Widget>[
-                  Container(
-                    width: 200,
-                    decoration: BoxDecoration(
-                      color: Colors.white.withValues(alpha: 0.3),
-                      border: Border(
-                        right: BorderSide(
-                          color: Colors.black.withValues(alpha: 0.06),
+              // 投屏侧栏叠在功能区之上，展开时覆盖而不是挤压布局
+              child: Stack(
+                children: [
+                  Row(
+                    children: <Widget>[
+                      Container(
+                        width: 200,
+                        decoration: BoxDecoration(
+                          color: Colors.white.withValues(alpha: 0.3),
+                          border: Border(
+                            right: BorderSide(
+                              color: Colors.black.withValues(alpha: 0.06),
+                            ),
+                          ),
+                        ),
+                        child: Column(
+                          children: [
+                            const SizedBox(height: 20),
+                            Image.asset(
+                              "images/app_icon.png",
+                              width: 50,
+                              height: 50,
+                            ),
+                            const SizedBox(height: 4),
+                            devicesView(mainState, mainNotifier),
+                            const SizedBox(height: 20),
+                            _leftItem(
+                              "images/ic_feature.svg",
+                              "快捷功能",
+                              1,
+                              mainState,
+                              mainNotifier,
+                            ),
+                            _leftItem(
+                              "images/ic_folder.svg",
+                              "文件管理",
+                              2,
+                              mainState,
+                              mainNotifier,
+                            ),
+                            _leftItem(
+                              "images/ic_log.svg",
+                              "日志管理",
+                              3,
+                              mainState,
+                              mainNotifier,
+                            ),
+                            _leftItem(
+                              "images/ic_settings.svg",
+                              "设置页面",
+                              4,
+                              mainState,
+                              mainNotifier,
+                            ),
+                            _leftItem(
+                              "images/ic_about.svg",
+                              "关于页面",
+                              6,
+                              mainState,
+                              mainNotifier,
+                            ),
+                            const Spacer(),
+                            _buildHandbookEntry(mainState, mainNotifier),
+                            const SizedBox(height: 16),
+                          ],
                         ),
                       ),
-                    ),
-                    child: Column(
-                      children: [
-                        const SizedBox(height: 20),
-                        Image.asset("images/app_icon.png", width: 50, height: 50),
-                        const SizedBox(height: 4),
-                        devicesView(mainState, mainNotifier),
-                        const SizedBox(height: 20),
-                        _leftItem("images/ic_feature.svg", "快捷功能", 1, mainState,
-                            mainNotifier),
-                        _leftItem("images/ic_folder.svg", "文件管理", 2, mainState,
-                            mainNotifier),
-                        _leftItem("images/ic_log.svg", "日志管理", 3, mainState,
-                            mainNotifier),
-                        _leftItem("images/ic_settings.svg", "设置页面", 4, mainState,
-                            mainNotifier),
-                        _leftItem("images/ic_about.svg", "关于页面", 6, mainState,
-                            mainNotifier),
-                        const Spacer(),
-                        _buildHandbookEntry(mainState, mainNotifier),
-                        const SizedBox(height: 16),
-                      ],
-                    ),
-                  ),
-                  Expanded(
-                    child: ColoredBox(
-                      color: Colors.white.withValues(alpha: 0),
-                      child: buildContent(
-                        mainState.selectedIndex,
-                        mainState.deviceId,
-                        mainState.adbPath,
+                      Expanded(
+                        child: ColoredBox(
+                          color: Colors.white.withValues(alpha: 0),
+                          child: buildContent(
+                            mainState.selectedIndex,
+                            mainState.deviceId,
+                            mainState.adbPath,
+                          ),
+                        ),
                       ),
+                    ],
+                  ),
+                  const Positioned.fill(
+                    child: Align(
+                      // 靠上吸附，略低于更靠上的位置
+                      alignment: Alignment(1, -0.52),
+                      child: MirrorPanel(),
                     ),
                   ),
                 ],

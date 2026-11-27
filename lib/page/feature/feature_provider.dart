@@ -162,10 +162,9 @@ class FeatureNotifier extends StateNotifier<FeatureState> {
     SmartDialogUtils.hideLoading();
   }
 
-  /// 开始投屏
-  Future<void> startScreenMirroring() async {
+  /// 外开官方 scrcpy（备用；默认内嵌由 FeaturePage 调 mirrorProvider）
+  Future<void> startScreenMirroringExternal() async {
     try {
-      // 启动scrcpy投屏服务
       final success = await ScrcpyService.instance.startMirroring();
       if (!success) {
         SmartDialogUtils.showError("投屏启动失败");

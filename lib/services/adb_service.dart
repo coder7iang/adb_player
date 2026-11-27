@@ -852,10 +852,14 @@ class AdbService {
   }
 
   /// 输入文本到当前设备
-  /// Android `input` 命令把 %s 当作空格转义符，所以把空格替换成 %s
-  /// 否则空格会让 `input text` 把字符串分裂成多个参数导致丢字符
+  /// - ASCII：`input text`（空格转成 %s）
+  /// - 中文等 Unicode：剪贴板 + KEYCODE_PASTE（279），因 input text 不支持非 ASCII
   Future<bool> inputText(String text) async {
-    if (text.isEmpty) return false;
+    if (text.isEmpty || currentDeviceId.isEmpty) return false;
+    final needsUnicode = text.runes.any((r) => r > 0x7f);
+    if (needsUnicode) {
+      return inputTextViaClipboard(text);
+    }
     try {
       final encoded = text.replaceAll(' ', '%s');
       var result = await _execAdb([
@@ -869,6 +873,49 @@ class AdbService {
       return result != null && result.exitCode == 0;
     } catch (e) {
       debugPrint('输入文本失败: $e');
+      return false;
+    }
+  }
+
+  /// 通过设备剪贴板粘贴 Unicode（中文、emoji 等）
+  Future<bool> inputTextViaClipboard(String text) async {
+    if (text.isEmpty || currentDeviceId.isEmpty) return false;
+    try {
+      // Android 10+ 常见：cmd clipboard set-text
+      var result = await _execAdb([
+        '-s',
+        currentDeviceId,
+        'shell',
+        'cmd',
+        'clipboard',
+        'set-text',
+        text,
+      ]);
+      final err = '${result?.stderr ?? ''}';
+      if (result == null ||
+          result.exitCode != 0 ||
+          err.contains('No shell command implementation')) {
+        // 部分机型：cmd clipboard set text
+        result = await _execAdb([
+          '-s',
+          currentDeviceId,
+          'shell',
+          'cmd',
+          'clipboard',
+          'set',
+          'text',
+          text,
+        ]);
+      }
+      if (result == null || result.exitCode != 0) {
+        debugPrint('设置剪贴板失败: ${result?.stderr}');
+        return false;
+      }
+      // KEYCODE_PASTE
+      await inputKeyEvent(279);
+      return true;
+    } catch (e) {
+      debugPrint('剪贴板粘贴输入失败: $e');
       return false;
     }
   }
@@ -2184,6 +2231,83 @@ class AdbService {
       'tap',
       input.replaceAll(",", " "),
     ]);
+  }
+
+  /// 发送按键（Android KeyEvent code）
+  Future<void> inputKeyEvent(int keyCode) async {
+    if (currentDeviceId.isEmpty) return;
+    await _execAdb([
+      '-s',
+      currentDeviceId,
+      'shell',
+      'input',
+      'keyevent',
+      '$keyCode',
+    ]);
+  }
+
+  /// 坐标点击（投屏面板用）
+  Future<void> inputTap(int x, int y) async {
+    if (currentDeviceId.isEmpty) return;
+    await _execAdb([
+      '-s',
+      currentDeviceId,
+      'shell',
+      'input',
+      'tap',
+      '$x',
+      '$y',
+    ]);
+  }
+
+  /// 坐标滑动（投屏面板用）
+  Future<void> inputSwipe(
+    int x1,
+    int y1,
+    int x2,
+    int y2, {
+    int durationMs = 280,
+  }) async {
+    if (currentDeviceId.isEmpty) return;
+    await _execAdb([
+      '-s',
+      currentDeviceId,
+      'shell',
+      'input',
+      'swipe',
+      '$x1',
+      '$y1',
+      '$x2',
+      '$y2',
+      '$durationMs',
+    ]);
+  }
+
+  /// 物理显示分辨率，如 1080x2400；失败返回 null
+  Future<({int width, int height})?> getDisplaySize() async {
+    if (currentDeviceId.isEmpty) return null;
+    final result = await _execAdb([
+      '-s',
+      currentDeviceId,
+      'shell',
+      'wm',
+      'size',
+    ]);
+    if (result == null || result.exitCode != 0) return null;
+    final out = '${result.stdout}';
+    // Physical size: 1080x2400  /  Override size: ...
+    final match = RegExp(r'(?:Physical|Override) size:\s*(\d+)x(\d+)').firstMatch(out);
+    if (match == null) return null;
+    final w = int.tryParse(match.group(1)!);
+    final h = int.tryParse(match.group(2)!);
+    if (w == null || h == null || w <= 0 || h <= 0) return null;
+    // 若同时有 Override，优先最后一次匹配（Override 通常在后）
+    final all = RegExp(r'(?:Physical|Override) size:\s*(\d+)x(\d+)').allMatches(out).toList();
+    final last = all.isNotEmpty ? all.last : match;
+    return (
+      width: int.parse(last.group(1)!),
+      height: int.parse(last.group(2)!),
+    );
   }
 
   /// 向上滑动

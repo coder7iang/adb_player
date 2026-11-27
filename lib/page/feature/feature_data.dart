@@ -49,6 +49,7 @@ class FeatureData {
       const FeatureButton(
         icon: IconFont.remoteControl,
         title: "投屏",
+        // 打开右侧内嵌栏；面板内可「外开 scrcpy」
         operation: FeatureConstants.screenMirroring,
       ),
     ];
