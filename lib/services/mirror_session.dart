@@ -19,6 +19,8 @@ class MirrorSession extends ChangeNotifier {
   static final MirrorSession instance = MirrorSession._();
 
   static const _h264CodecId = 0x68323634;
+  /// scrcpy AudioCodec.RAW = 'raw' 四字节
+  static const _rawAudioCodecId = 0x00726177;
   static const _remoteServerPath = '/data/local/tmp/adbplayer-scrcpy-server.jar';
   static const _configFlag = 1 << 63;
   static const _keyFrameFlag = 1 << 62;
@@ -52,10 +54,12 @@ class MirrorSession extends ChangeNotifier {
 
   Process? _serverProcess;
   Socket? _socket;
+  Socket? _audioSocket;
   ScrcpyControl? _control;
   int? _forwardPort;
   String? _serial;
   String? _adbPath;
+  bool _audioPlaying = false;
 
   Timer? _screencapTimer;
   bool _screencapBusy = false;
@@ -172,7 +176,11 @@ class MirrorSession extends ChangeNotifier {
       version,
       'scid=$scidHex',
       'tunnel_forward=true',
-      'audio=false',
+      'audio=true',
+      // raw PCM：本机 AudioQueue 直接播，免 Opus 解码
+      'audio_codec=raw',
+      // Android 13+：捕获时仍保留手机出声，避免电脑端失败时两边都静音
+      'audio_dup=true',
       'control=true',
       'cleanup=false',
       'send_device_meta=false',
@@ -192,11 +200,13 @@ class MirrorSession extends ChangeNotifier {
     _pipeLogs(_serverProcess!.stderr);
     _pipeLogs(_serverProcess!.stdout);
 
-    // tunnel_forward：先视频（带 dummy byte），再控制
+    // tunnel_forward 接受顺序：视频 → 音频 → 控制
     final reader = await _connectVideo(port);
-    final controlSocket = await _connectControl(port);
+    final audioSocket = await _connectSocket(port, label: 'audio');
+    _audioSocket = audioSocket;
+    final controlSocket = await _connectSocket(port, label: 'control');
     _control = ScrcpyControl(controlSocket);
-    debugPrint('[MirrorSession] control socket OK');
+    debugPrint('[MirrorSession] audio+control socket OK');
 
     final codecHeader = ByteData.sublistView(await reader.readExactly(12));
     final codecId = codecHeader.getUint32(0, Endian.big);
@@ -209,6 +219,59 @@ class MirrorSession extends ChangeNotifier {
     notifyListeners();
 
     unawaited(_readAndDecode(reader, texId));
+    unawaited(_readAndPlayAudio(_SocketByteReader(audioSocket)));
+  }
+
+  Future<void> _readAndPlayAudio(_SocketByteReader reader) async {
+    try {
+      final idBytes = await reader.readExactly(4);
+      final codecId = ByteData.sublistView(idBytes).getUint32(0, Endian.big);
+      debugPrint(
+        '[MirrorSession] audio codecId=0x${codecId.toRadixString(16)}',
+      );
+      if (codecId == 0) {
+        debugPrint('[MirrorSession] 设备未开启音频（需 Android 11+）');
+        return;
+      }
+      if (codecId == 1) {
+        debugPrint('[MirrorSession] 音频配置失败，跳过');
+        return;
+      }
+      if (codecId != _rawAudioCodecId) {
+        debugPrint(
+          '[MirrorSession] 暂不支持音频编码 0x${codecId.toRadixString(16)}，期望 raw',
+        );
+        return;
+      }
+      await MirrorVtBridge.instance.startAudioPlayback(
+        sampleRate: 48000,
+        channels: 2,
+      );
+      _audioPlaying = true;
+      debugPrint('[MirrorSession] PCM 音频播放已启动');
+      var n = 0;
+      while (_running && !_stopping) {
+        final headerBytes = await reader.readExactly(12);
+        final data = ByteData.sublistView(headerBytes);
+        final ptsAndFlags = data.getUint64(0, Endian.big);
+        final packetSize = data.getUint32(8, Endian.big);
+        final isConfig = ptsAndFlags & _configFlag != 0;
+        if (packetSize == 0 || packetSize > 1 * 1024 * 1024) {
+          throw Exception('非法 audio packetSize=$packetSize');
+        }
+        final payload = await reader.readExactly(packetSize);
+        if (isConfig || payload.isEmpty) continue;
+        n++;
+        if (n <= 3 || n == 50) {
+          debugPrint('[MirrorSession] pcm #$n bytes=${payload.length}');
+        }
+        // 不 await，避免堵住收音
+        unawaited(MirrorVtBridge.instance.feedPcm(payload));
+      }
+    } catch (e, st) {
+      if (_stopping || !_running) return;
+      debugPrint('[MirrorSession] audio read error: $e\n$st');
+    }
   }
 
   /// 触控（视频坐标系）；无 control 时返回 false
@@ -351,7 +414,7 @@ class MirrorSession extends ChangeNotifier {
     throw Exception('连接 scrcpy 视频通道超时: $lastError');
   }
 
-  Future<Socket> _connectControl(int port) async {
+  Future<Socket> _connectSocket(int port, {required String label}) async {
     final deadline = DateTime.now().add(const Duration(seconds: 4));
     Object? lastError;
     while (_running && !_stopping && DateTime.now().isBefore(deadline)) {
@@ -362,14 +425,14 @@ class MirrorSession extends ChangeNotifier {
           timeout: const Duration(milliseconds: 400),
         );
         socket.setOption(SocketOption.tcpNoDelay, true);
-        // 控制连接无 dummy byte（已在视频连接发过）
+        // 非首个连接无 dummy byte（已在视频连接发过）
         return socket;
       } catch (e) {
         lastError = e;
         await Future<void>.delayed(const Duration(milliseconds: 80));
       }
     }
-    throw Exception('连接 scrcpy 控制通道超时: $lastError');
+    throw Exception('连接 scrcpy $label 通道超时: $lastError');
   }
 
   Future<void> _startScreencap({
@@ -496,8 +559,16 @@ class MirrorSession extends ChangeNotifier {
   Future<void> _cleanupVt() async {
     _control?.close();
     _control = null;
+    _audioSocket?.destroy();
+    _audioSocket = null;
     _socket?.destroy();
     _socket = null;
+    if (_audioPlaying) {
+      _audioPlaying = false;
+      try {
+        await MirrorVtBridge.instance.stopAudioPlayback();
+      } catch (_) {}
+    }
     final server = _serverProcess;
     _serverProcess = null;
     if (server != null) {

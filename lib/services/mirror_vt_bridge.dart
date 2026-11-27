@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/services.dart';
 
@@ -55,5 +56,24 @@ class MirrorVtBridge {
 
   Future<void> clearSessionCleanup() {
     return _channel.invokeMethod<void>('clearSessionCleanup');
+  }
+
+  /// 开始播放 scrcpy raw PCM（默认 48kHz / 立体声 / s16le）
+  Future<void> startAudioPlayback({
+    int sampleRate = 48000,
+    int channels = 2,
+  }) {
+    return _channel.invokeMethod<void>('startAudioPlayback', {
+      'sampleRate': sampleRate,
+      'channels': channels,
+    });
+  }
+
+  Future<void> feedPcm(Uint8List data) {
+    return _channel.invokeMethod<void>('feedPcm', {'data': data});
+  }
+
+  Future<void> stopAudioPlayback() {
+    return _channel.invokeMethod<void>('stopAudioPlayback');
   }
 }

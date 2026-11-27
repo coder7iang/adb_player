@@ -1,3 +1,5 @@
+import AVFoundation
+import AudioToolbox
 import Cocoa
 import AppKit
 import CoreMedia
@@ -6,6 +8,149 @@ import Darwin
 import FlutterMacOS
 import Foundation
 import VideoToolbox
+
+/// scrcpy raw PCM（s16le / 48kHz / stereo）→ 本机扬声器
+/// 用 AudioQueue 直推，比 AVAudioEngine+PlayerNode 对流式 PCM 更稳
+private final class ScrcpyPcmPlayer {
+  private var queue: AudioQueueRef?
+  private let lock = NSLock()
+  private var started = false
+  private var enqueued = 0
+  private let maxEnqueued = 24
+  private var fedPackets = 0
+  private let sampleRate: Double
+  private let channels: UInt32
+
+  init(sampleRate: Double = 48000, channels: AVAudioChannelCount = 2) {
+    self.sampleRate = sampleRate
+    self.channels = UInt32(channels)
+  }
+
+  func start() throws {
+    lock.lock()
+    defer { lock.unlock() }
+    guard !started else { return }
+
+    var asbd = AudioStreamBasicDescription(
+      mSampleRate: sampleRate,
+      mFormatID: kAudioFormatLinearPCM,
+      mFormatFlags: kLinearPCMFormatFlagIsSignedInteger
+        | kLinearPCMFormatFlagIsPacked,
+      mBytesPerPacket: 4,
+      mFramesPerPacket: 1,
+      mBytesPerFrame: 4,
+      mChannelsPerFrame: channels,
+      mBitsPerChannel: 16,
+      mReserved: 0
+    )
+
+    var newQueue: AudioQueueRef?
+    let status = AudioQueueNewOutput(
+      &asbd,
+      { userData, aq, buffer in
+        // 缓冲区播完回收，降低积压计数
+        guard let userData else { return }
+        let player = Unmanaged<ScrcpyPcmPlayer>.fromOpaque(userData)
+          .takeUnretainedValue()
+        player.lock.lock()
+        player.enqueued = max(0, player.enqueued - 1)
+        player.lock.unlock()
+        AudioQueueFreeBuffer(aq, buffer)
+      },
+      Unmanaged.passUnretained(self).toOpaque(),
+      nil,
+      nil,
+      0,
+      &newQueue
+    )
+    guard status == noErr, let newQueue else {
+      throw NSError(
+        domain: "ScrcpyPcmPlayer",
+        code: Int(status),
+        userInfo: [NSLocalizedDescriptionKey: "AudioQueueNewOutput failed: \(status)"]
+      )
+    }
+
+    // 略提高音量，避免部分机子默认偏小
+    AudioQueueSetParameter(newQueue, kAudioQueueParam_Volume, 1.0)
+    let startStatus = AudioQueueStart(newQueue, nil)
+    guard startStatus == noErr else {
+      AudioQueueDispose(newQueue, true)
+      throw NSError(
+        domain: "ScrcpyPcmPlayer",
+        code: Int(startStatus),
+        userInfo: [NSLocalizedDescriptionKey: "AudioQueueStart failed: \(startStatus)"]
+      )
+    }
+
+    queue = newQueue
+    started = true
+    enqueued = 0
+    fedPackets = 0
+    NSLog("[ScrcpyPCM] AudioQueue started %.0fHz ch=%u", sampleRate, channels)
+  }
+
+  func stop() {
+    lock.lock()
+    let q = queue
+    queue = nil
+    started = false
+    enqueued = 0
+    lock.unlock()
+    if let q {
+      AudioQueueStop(q, true)
+      AudioQueueDispose(q, true)
+    }
+    NSLog("[ScrcpyPCM] AudioQueue stopped")
+  }
+
+  /// 喂入 interleaved Int16 LE PCM（通常 4096 字节/包）
+  func feedInterleavedInt16(_ data: Data) {
+    guard !data.isEmpty else { return }
+    // 对齐到立体声帧；多余字节丢掉
+    let usable = data.count - (data.count % 4)
+    guard usable > 0 else { return }
+
+    lock.lock()
+    guard started, let q = queue else {
+      lock.unlock()
+      return
+    }
+    if enqueued >= maxEnqueued {
+      lock.unlock()
+      return
+    }
+    enqueued += 1
+    fedPackets += 1
+    let packetNo = fedPackets
+    lock.unlock()
+
+    var buffer: AudioQueueBufferRef?
+    let alloc = AudioQueueAllocateBuffer(q, UInt32(usable), &buffer)
+    guard alloc == noErr, let buffer else {
+      lock.lock()
+      enqueued = max(0, enqueued - 1)
+      lock.unlock()
+      return
+    }
+    data.withUnsafeBytes { raw in
+      guard let src = raw.baseAddress else { return }
+      memcpy(buffer.pointee.mAudioData, src, usable)
+    }
+    buffer.pointee.mAudioDataByteSize = UInt32(usable)
+    let enq = AudioQueueEnqueueBuffer(q, buffer, 0, nil)
+    if enq != noErr {
+      AudioQueueFreeBuffer(q, buffer)
+      lock.lock()
+      enqueued = max(0, enqueued - 1)
+      lock.unlock()
+      return
+    }
+    if packetNo == 1 || packetNo == 30 {
+      NSLog("[ScrcpyPCM] fed packet #%d bytes=%d queued=%d", packetNo, usable, enqueued)
+    }
+  }
+}
 
 private let videoToolboxOutputCallback: VTDecompressionOutputCallback = {
   refCon, _, status, _, imageBuffer, _, _ in
@@ -310,6 +455,7 @@ public class ScrcpyVideoViewPlugin: NSObject, FlutterPlugin {
   )
   private var textures: [Int64: RawH264Texture] = [:]
   private var pendingSessionCleanup: DirectSessionCleanup?
+  private var pcmPlayer: ScrcpyPcmPlayer?
 
   public static func register(with registrar: FlutterPluginRegistrar) {
     let channel = FlutterMethodChannel(
@@ -336,6 +482,8 @@ public class ScrcpyVideoViewPlugin: NSObject, FlutterPlugin {
   }
 
   @objc private func applicationWillTerminate(_ notification: Notification) {
+    pcmPlayer?.stop()
+    pcmPlayer = nil
     cleanUpPendingSession()
   }
 
@@ -420,6 +568,44 @@ public class ScrcpyVideoViewPlugin: NSObject, FlutterPlugin {
       result(nil)
     case "clearSessionCleanup":
       pendingSessionCleanup = nil
+      result(nil)
+    case "startAudioPlayback":
+      let sampleRate =
+        (arguments?["sampleRate"] as? NSNumber)?.doubleValue ?? 48000
+      let channels =
+        AVAudioChannelCount((arguments?["channels"] as? NSNumber)?.uintValue ?? 2)
+      // AudioQueue 启停必须在主线程
+      let startBlock = {
+        self.pcmPlayer?.stop()
+        let player = ScrcpyPcmPlayer(sampleRate: sampleRate, channels: channels)
+        do {
+          try player.start()
+          self.pcmPlayer = player
+          result(nil)
+        } catch {
+          self.pcmPlayer = nil
+          result(FlutterError(
+            code: "audio_start_failed",
+            message: error.localizedDescription,
+            details: nil
+          ))
+        }
+      }
+      if Thread.isMainThread {
+        startBlock()
+      } else {
+        DispatchQueue.main.async(execute: startBlock)
+      }
+    case "feedPcm":
+      result(nil)
+      guard let typedData = arguments?["data"] as? FlutterStandardTypedData else {
+        NSLog("[ScrcpyPCM] feedPcm bad data type")
+        return
+      }
+      pcmPlayer?.feedInterleavedInt16(typedData.data)
+    case "stopAudioPlayback":
+      pcmPlayer?.stop()
+      pcmPlayer = nil
       result(nil)
     default:
       result(FlutterMethodNotImplemented)
