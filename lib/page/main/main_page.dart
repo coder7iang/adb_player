@@ -2,7 +2,7 @@ import 'dart:io';
 
 import 'package:adb_player/page/about/about_page.dart';
 import 'package:adb_player/page/feature/feature_background.dart';
-import 'package:adb_player/page/handbook/handbook_page.dart';
+import 'package:adb_player/page/handbook/handbook_hub_page.dart';
 import 'package:adb_player/page/log/android_log_page.dart';
 import 'package:adb_player/page/feature/feature_page.dart';
 import 'package:adb_player/page/flie/file_manager_page.dart';
@@ -278,7 +278,7 @@ class _MainPageState extends ConsumerState<MainPage> with WindowListener {
     } else if (value == 6) {
       return const AboutPage();
     } else if (value == 7) {
-      return const HandbookPage();
+      return const HandbookHubPage();
     } else {
       return Container();
     }
@@ -361,7 +361,7 @@ class _MainPageState extends ConsumerState<MainPage> with WindowListener {
     );
   }
 
-  /// 侧边栏左下：ADB 命令速查入口
+  /// 侧边栏左下：开发者手册入口（与手册页头同款浅蓝图标风格）
   Widget _buildHandbookEntry(MainState state, MainNotifier notifier) {
     final selected = state.selectedIndex == 7;
     return Padding(
@@ -376,12 +376,12 @@ class _MainPageState extends ConsumerState<MainPage> with WindowListener {
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(10),
               color: selected
-                  ? const Color(0xFF2563EB).withValues(alpha: 0.18)
-                  : Colors.white.withValues(alpha: 0.3),
+                  ? const Color(0xFFEFF6FF).withValues(alpha: 0.9)
+                  : Colors.white.withValues(alpha: 0.35),
               border: Border.all(
                 color: selected
-                    ? const Color(0xFFBFDBFE)
-                    : const Color(0xFFE2E8F0),
+                    ? const Color(0xFFDBEAFE)
+                    : const Color(0xFFE4E7EC),
               ),
             ),
             child: Row(
@@ -391,7 +391,7 @@ class _MainPageState extends ConsumerState<MainPage> with WindowListener {
                   height: 30,
                   alignment: Alignment.center,
                   decoration: BoxDecoration(
-                    color: Colors.white.withValues(alpha: 0.3),
+                    color: const Color(0xFFEFF6FF),
                     borderRadius: BorderRadius.circular(8),
                     border: Border.all(color: const Color(0xFFDBEAFE)),
                   ),
@@ -403,35 +403,19 @@ class _MainPageState extends ConsumerState<MainPage> with WindowListener {
                 ),
                 const SizedBox(width: 10),
                 const Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        '开发者手册',
-                        style: TextStyle(
-                          color: Color(0xFF1E3A8A),
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      SizedBox(height: 2),
-                      Text(
-                        'ADB 命令速查',
-                        style: TextStyle(
-                          color: Color(0xFF64748B),
-                          fontSize: 11,
-                        ),
-                      ),
-                    ],
+                  child: Text(
+                    '开发者手册',
+                    style: TextStyle(
+                      color: Color(0xFF101828),
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
                 ),
-                Icon(
+                const Icon(
                   Icons.chevron_right,
                   size: 14,
-                  color: selected
-                      ? const Color(0xFF2563EB)
-                      : const Color(0xFF94A3B8),
+                  color: Color(0xFF98A2B3),
                 ),
               ],
             ),

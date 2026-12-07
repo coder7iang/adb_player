@@ -5,7 +5,10 @@ import 'package:flutter/services.dart';
 
 /// ADB 命令速查 — 搜索 + 全量 ADB 命令列表
 class HandbookPage extends StatefulWidget {
-  const HandbookPage({Key? key}) : super(key: key);
+  const HandbookPage({Key? key, this.onBack}) : super(key: key);
+
+  /// 从开发者手册入口进入时提供返回
+  final VoidCallback? onBack;
 
   @override
   State<HandbookPage> createState() => _HandbookPageState();
@@ -105,9 +108,18 @@ class _HandbookPageState extends State<HandbookPage> {
 
   Widget _buildHeader(int count) {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(24, 20, 24, 16),
+      padding: const EdgeInsets.fromLTRB(16, 16, 24, 16),
       child: Row(
         children: [
+          if (widget.onBack != null) ...[
+            IconButton(
+              tooltip: '返回手册',
+              onPressed: widget.onBack,
+              icon: const Icon(Icons.arrow_back_rounded),
+              color: const Color(0xFF344054),
+            ),
+            const SizedBox(width: 4),
+          ],
           Container(
             width: 40,
             height: 40,
@@ -118,7 +130,7 @@ class _HandbookPageState extends State<HandbookPage> {
               border: Border.all(color: const Color(0xFFDBEAFE)),
             ),
             child: const Icon(
-              Icons.menu_book_rounded,
+              Icons.terminal_rounded,
               size: 22,
               color: Color(0xFF2563EB),
             ),
