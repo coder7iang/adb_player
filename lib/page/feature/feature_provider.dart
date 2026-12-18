@@ -762,6 +762,45 @@ class FeatureNotifier extends StateNotifier<FeatureState> {
     }
     SmartDialogUtils.hideLoading();
   }
+
+  /// 获取设备 OAID（纯 ADB 方案）
+  Future<void> getOaid() async {
+    if (state.deviceId.isEmpty) {
+      SmartDialogUtils.showError("设备未连接");
+      return;
+    }
+
+    SmartDialogUtils.showLoading("正在获取OAID...");
+
+    try {
+      final result = await AdbService.instance.getOaid();
+      SmartDialogUtils.hideLoading();
+      if (result.isSuccess) {
+        final title = result.isLimitAdTracking
+            ? 'OAID（已限制广告跟踪）'
+            : 'OAID';
+        await SmartDialogUtils.showResult(
+          title: title,
+          content: result.oaid,
+          type: ResultDialogType.info,
+        );
+      } else {
+        final deviceTip = result.deviceDesc.isNotEmpty
+            ? '（${result.deviceDesc}）'
+            : '';
+        await SmartDialogUtils.showResult(
+          title: '未获取到 OAID',
+          content:
+              '当前设备$deviceTip暂不支持通过纯 ADB 直接读取 OAID。\n'
+              '仅华为/部分荣耀、vivo/iQOO、魅族等开放系统设置或 ContentProvider 的机型支持纯 ADB 读取；其他品牌需通过应用内 AIDL/SDK 接口获取。',
+          type: ResultDialogType.error,
+        );
+      }
+    } catch (e) {
+      SmartDialogUtils.hideLoading();
+      SmartDialogUtils.showError("获取OAID失败: $e");
+    }
+  }
   
   /// 获取设备版本
   Future<void> getDeviceVersion() async {

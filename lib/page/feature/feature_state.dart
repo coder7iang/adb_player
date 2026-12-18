@@ -82,6 +82,8 @@ class FeatureState {
         return Colors.pink;
       case "查看AndroidId":
         return Colors.blueGrey;
+      case "查看OAID":
+        return Colors.cyan;
       case "查看系统版本":
         return Colors.lightGreen;
       case "查看IP地址":

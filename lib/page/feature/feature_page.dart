@@ -464,6 +464,10 @@ class _FeaturePageState extends ConsumerState<FeaturePage> {
         debugPrint('处理查看AndroidId操作');
         featureNotifier.getAndroidId();
         break;
+      case FeatureConstants.getOaid:
+        debugPrint('处理查看OAID操作');
+        featureNotifier.getOaid();
+        break;
       case FeatureConstants.getDeviceVersion:
         debugPrint('处理查看系统版本操作');
         featureNotifier.getDeviceVersion();

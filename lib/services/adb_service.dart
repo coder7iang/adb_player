@@ -8,6 +8,7 @@ import 'package:adb_player/entity/app_info.dart';
 import 'package:adb_player/entity/app_signature_info.dart';
 import 'package:adb_player/entity/list_filter_item.dart';
 import 'package:adb_player/entity/monkey_result.dart';
+import 'package:adb_player/entity/oaid_result.dart';
 import 'package:dio/dio.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart';
@@ -2027,6 +2028,224 @@ class AdbService {
       var androidId = outLines.first;
       return androidId;
     }
+  }
+
+  /// 查看设备 OAID（纯 ADB 方案，支持华为/荣耀、vivo/iQOO、魅族及部分开放 settings 的机型）
+  Future<OaidResult> getOaid() async {
+    final manufacturer = await _readShellSingleLine([
+      'getprop',
+      'ro.product.manufacturer',
+    ]);
+    final model = await _readShellSingleLine([
+      'getprop',
+      'ro.product.model',
+    ]);
+    final deviceDesc = [manufacturer, model]
+        .where((e) => e.isNotEmpty)
+        .join(' ')
+        .trim();
+
+    final lowerBrand = manufacturer.toLowerCase();
+
+    // 根据厂商决定探测优先级，保证常见支持机型第一次即可命中
+    final probes = <Future<OaidResult?> Function()>[];
+    if (lowerBrand.contains('vivo') || lowerBrand.contains('iqoo')) {
+      probes.addAll([
+        () => _probeVivoOaid(deviceDesc),
+        () => _probeHuaweiOaid(deviceDesc),
+        () => _probeMeizuOaid(deviceDesc),
+        () => _probeGenericSettingsOaid(deviceDesc),
+      ]);
+    } else if (lowerBrand.contains('meizu')) {
+      probes.addAll([
+        () => _probeMeizuOaid(deviceDesc),
+        () => _probeHuaweiOaid(deviceDesc),
+        () => _probeVivoOaid(deviceDesc),
+        () => _probeGenericSettingsOaid(deviceDesc),
+      ]);
+    } else {
+      probes.addAll([
+        () => _probeHuaweiOaid(deviceDesc),
+        () => _probeVivoOaid(deviceDesc),
+        () => _probeMeizuOaid(deviceDesc),
+        () => _probeGenericSettingsOaid(deviceDesc),
+      ]);
+    }
+
+    for (final probe in probes) {
+      final res = await probe();
+      if (res != null && res.isSuccess) {
+        return res;
+      }
+    }
+
+    return OaidResult(deviceDesc: deviceDesc);
+  }
+
+  /// 执行简单 shell 查询并取首行有效输出
+  Future<String> _readShellSingleLine(List<String> shellArgs) async {
+    final result = await _execAdb([
+      '-s',
+      currentDeviceId,
+      'shell',
+      ...shellArgs,
+    ]);
+    if (result == null || result.exitCode != 0) return '';
+    final lines = result.stdout
+        .toString()
+        .split(RegExp(r'[\r\n]+'))
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toList();
+    return lines.isEmpty ? '' : lines.first;
+  }
+
+  /// 校验字符串是否为合理的 OAID 值
+  bool _isValidOaid(String raw) {
+    final v = raw.trim();
+    if (v.length < 8) return false;
+    if (RegExp(r'\s').hasMatch(v)) return false;
+    final lower = v.toLowerCase();
+    if (lower == 'null' ||
+        lower == 'none' ||
+        lower == 'unknown' ||
+        lower == 'true' ||
+        lower == 'false') {
+      return false;
+    }
+    const invalidKeywords = [
+      'error',
+      'exception',
+      'permission',
+      'not found',
+      'no result',
+      'failed',
+      'security',
+      'denied',
+    ];
+    for (final kw in invalidKeywords) {
+      if (lower.contains(kw)) return false;
+    }
+    return true;
+  }
+
+  /// 从 `content query` 输出中提取 value/oaid 字段
+  String _extractContentProviderValue(String raw) {
+    final text = raw.trim();
+    if (text.isEmpty) return '';
+    final lower = text.toLowerCase();
+    if (lower.contains('no result found') ||
+        lower.contains('error while accessing') ||
+        lower.contains('exception')) {
+      return '';
+    }
+    final namedMatch = RegExp(
+      r'(?:\bvalue|\boaid)\s*=\s*([^\s,]+)',
+      caseSensitive: false,
+    ).firstMatch(text);
+    if (namedMatch != null) {
+      return namedMatch.group(1)?.trim() ?? '';
+    }
+    final genericMatch = RegExp(
+      r'Row:\s*\d+\s+[^=\s,]+\s*=\s*([^\s,]+)',
+      caseSensitive: false,
+    ).firstMatch(text);
+    return genericMatch?.group(1)?.trim() ?? '';
+  }
+
+  /// 华为 / 荣耀（EMUI / HarmonyOS / 部分 MagicOS）
+  Future<OaidResult?> _probeHuaweiOaid(String deviceDesc) async {
+    final oaid = await _readShellSingleLine([
+      'settings',
+      'get',
+      'global',
+      'pps_oaid',
+    ]);
+    if (!_isValidOaid(oaid)) return null;
+
+    final trackLimitRaw = await _readShellSingleLine([
+      'settings',
+      'get',
+      'global',
+      'pps_track_limit',
+    ]);
+    final isAllZero = oaid == '00000000-0000-0000-0000-000000000000';
+    final isLimited = trackLimitRaw.toLowerCase() == 'true' || isAllZero;
+
+    return OaidResult(
+      oaid: oaid,
+      isLimitAdTracking: isLimited,
+      source: 'pps_oaid',
+      deviceDesc: deviceDesc,
+    );
+  }
+
+  /// vivo / iQOO（IdProvider）
+  Future<OaidResult?> _probeVivoOaid(String deviceDesc) async {
+    final raw = await _readShellSingleLine([
+      'content',
+      'query',
+      '--uri',
+      'content://com.vivo.vms.IdProvider/IdentifierId/OAID',
+    ]);
+    final oaid = _extractContentProviderValue(raw);
+    if (!_isValidOaid(oaid)) return null;
+
+    final statusRaw = await _readShellSingleLine([
+      'content',
+      'query',
+      '--uri',
+      'content://com.vivo.vms.IdProvider/IdentifierId/OAIDSTATUS',
+    ]);
+    final statusVal = _extractContentProviderValue(statusRaw);
+    final isLimited = statusVal == '0';
+
+    return OaidResult(
+      oaid: oaid,
+      isLimitAdTracking: isLimited,
+      source: 'vivo IdProvider',
+      deviceDesc: deviceDesc,
+    );
+  }
+
+  /// 魅族（Flyme OpenId ContentProvider）
+  Future<OaidResult?> _probeMeizuOaid(String deviceDesc) async {
+    final raw = await _readShellSingleLine([
+      'content',
+      'query',
+      '--uri',
+      'content://com.meizu.flyme.openidsdk/',
+      '--where',
+      'oaid',
+    ]);
+    final oaid = _extractContentProviderValue(raw);
+    if (!_isValidOaid(oaid)) return null;
+
+    return OaidResult(
+      oaid: oaid,
+      source: 'Flyme ContentProvider',
+      deviceDesc: deviceDesc,
+    );
+  }
+
+  /// 通用 settings 兜底（部分定制 ROM 或旧版系统）
+  Future<OaidResult?> _probeGenericSettingsOaid(String deviceDesc) async {
+    for (final namespace in const ['global', 'secure', 'system']) {
+      final val = await _readShellSingleLine([
+        'settings',
+        'get',
+        namespace,
+        'oaid',
+      ]);
+      if (_isValidOaid(val)) {
+        return OaidResult(
+          oaid: val,
+          source: 'settings.$namespace.oaid',
+          deviceDesc: deviceDesc,
+        );
+      }
+    }
+    return null;
   }
 
 

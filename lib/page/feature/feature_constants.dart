@@ -31,6 +31,7 @@ class FeatureConstants {
 
   /// 系统相关操作
   static const String getAndroidId = 'get_android_id';
+  static const String getOaid = 'get_oaid';
   static const String getDeviceVersion = 'get_device_version';
   static const String getDeviceIp = 'get_device_ip';
   static const String getDeviceMac = 'get_device_mac';

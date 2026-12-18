@@ -161,6 +161,11 @@ class FeatureData {
         operation: FeatureConstants.getAndroidId,
       ),
       const FeatureButton(
+        icon: Icons.fingerprint_rounded,
+        title: "查看OAID",
+        operation: FeatureConstants.getOaid,
+      ),
+      const FeatureButton(
         icon: IconFont.version,
         title: "查看系统版本",
         operation: FeatureConstants.getDeviceVersion,
